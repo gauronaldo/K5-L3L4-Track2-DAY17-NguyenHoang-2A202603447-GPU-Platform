@@ -20,6 +20,7 @@ Change log (one tag per change, see submission/s1/OPTIMISE.md):
     batch        train batch 16 -> 64, inference batch 16 -> 256 (fewer, larger kernel launches)
     amp          fp16 autocast + GradScaler for training, fp16 weights for inference, channels_last
     b128         train batch 64 -> 128 (amortise AMP/GradScaler launch overhead over more images)
+    train_fp32   from `amp`: training back to fp32 NCHW at batch 64; inference stays fp16 channels_last
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ import torchvision
 from lab.common import DATA
 
 IMAGE_SIZE = 64          # the camera crop size used at the sorting station
-BATCH_SIZE = 128
+BATCH_SIZE = 64
 INFER_BATCH = 256
 NUM_WORKERS = 0
 MEAN, STD = (0.491, 0.482, 0.447), (0.247, 0.243, 0.262)
@@ -104,20 +105,17 @@ def infer_loader():
 
 
 def train_one_epoch(model, opt, loader, device) -> list[float]:
+    # fp32 on purpose: on this GPU at 64x64 / batch 64, autocast + GradScaler added more
+    # kernel launches than tensor cores saved (see tags amp and b128 in OPTIMISE.md).
     model.train()
-    use_amp = device.type == "cuda"
-    model.to(memory_format=torch.channels_last)          # NHWC: what fp16 tensor-core convs want
-    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
     losses = []                       # stays on the GPU: no host sync inside the loop
     for step, (x, y) in enumerate(loader):
-        x = gpu_preprocess(x.to(device, non_blocking=True)).contiguous(memory_format=torch.channels_last)
+        x = gpu_preprocess(x.to(device, non_blocking=True))
         y = y.to(device, non_blocking=True)
-        with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
-            loss = F.cross_entropy(model(x), y)
+        loss = F.cross_entropy(model(x), y)
         opt.zero_grad(set_to_none=True)
-        scaler.scale(loss).backward()
-        scaler.step(opt)
-        scaler.update()
+        loss.backward()
+        opt.step()
         losses.append(loss.detach())
     out = torch.stack(losses).float().cpu().tolist()   # one sync per epoch instead of per step
     for step in range(0, len(out), 100):
