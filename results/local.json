@@ -1,0 +1,29 @@
+{
+  "python": "3.11.9",
+  "os": "Windows 10",
+  "machine": "AMD64",
+  "cpu_count": 12,
+  "node_hash": "270723e7f50a",
+  "time": 1796132253.3533897,
+  "nvidia_smi": {
+    "name": "NVIDIA GeForce RTX 4060",
+    "driver": "580.88",
+    "memory": "8188 MiB",
+    "uuid_hash": "bf3a59328509"
+  },
+  "torch": "2.14.1+cu126",
+  "torch_cuda": "12.6",
+  "torch_hip": null,
+  "cuda_available": true,
+  "gpu": "NVIDIA GeForce RTX 4060",
+  "capability": [
+    8,
+    9
+  ],
+  "cudnn": 91002,
+  "mps_available": false,
+  "spawn_ok": true,
+  "io_ok": true,
+  "py_ok": true,
+  "suggested_n_workers": 8
+}
