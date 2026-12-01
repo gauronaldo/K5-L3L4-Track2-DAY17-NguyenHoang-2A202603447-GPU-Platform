@@ -5,9 +5,9 @@
 - Họ và tên: Nguyễn Hoàng
 - MSSV: 2A202603447
 - Lớp: AI20K · K5 · L3/L4 · Track 2 · Day17
-- Email: _(điền email LMS)_
+- Email: 26ai.hoangn@vinuni.edu.vn
 - Link repo bài nộp: https://github.com/gauronaldo/K5-L3L4-Track2-DAY17-NguyenHoang-2A202603447-GPU-Platform
-- Ngày học Day17 theo lịch lớp: _(điền theo lịch lớp)_ · ngày thực hiện các phép đo: 2026-12-01
+- Ngày học Day17 theo lịch lớp: 2026-12-01 (các phép đo cũng thực hiện trong ngày này)
 - Môi trường S1 và laptop S2: cùng một máy Windows 11 Pro, AMD Ryzen 5 7500F (6C/12T), **NVIDIA GeForce RTX 4060 8 GB** (driver 580.88), Python 3.11.9, PyTorch 2.14.1+cu126 trong `.venv` ([env.json](../../results/env.json), [local.json](../../results/local.json)).
 - Nguồn S1: **số đo GPU của chính tôi** trên GPU local. Không dùng fixture.
 
