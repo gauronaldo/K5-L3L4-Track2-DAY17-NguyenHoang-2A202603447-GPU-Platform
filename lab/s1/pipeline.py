@@ -17,6 +17,7 @@ Change log (one tag per change, see submission/s1/OPTIMISE.md):
     workers4     NUM_WORKERS 0 -> 4                       (slower on Windows; reverted)
     gpu_preproc  loaders yield raw uint8 32x32 tensors; resize 32->64 + normalize on the GPU
     nosync       keep per-step losses on the GPU, copy them once per epoch (no .item() per step)
+    batch        train batch 16 -> 64, inference batch 16 -> 256 (fewer, larger kernel launches)
 """
 from __future__ import annotations
 
@@ -28,8 +29,8 @@ import torchvision
 from lab.common import DATA
 
 IMAGE_SIZE = 64          # the camera crop size used at the sorting station
-BATCH_SIZE = 16
-INFER_BATCH = 16
+BATCH_SIZE = 64
+INFER_BATCH = 256
 NUM_WORKERS = 0
 MEAN, STD = (0.491, 0.482, 0.447), (0.247, 0.243, 0.262)
 
