@@ -16,6 +16,7 @@ Contract with the frozen benchmark (lab/s1/bench.py) — keep these names:
 Change log (one tag per change, see submission/s1/OPTIMISE.md):
     workers4     NUM_WORKERS 0 -> 4                       (slower on Windows; reverted)
     gpu_preproc  loaders yield raw uint8 32x32 tensors; resize 32->64 + normalize on the GPU
+    nosync       keep per-step losses on the GPU, copy them once per epoch (no .item() per step)
 """
 from __future__ import annotations
 
@@ -101,17 +102,18 @@ def infer_loader():
 
 def train_one_epoch(model, opt, loader, device) -> list[float]:
     model.train()
-    losses = []
+    losses = []                       # stays on the GPU: no host sync inside the loop
     for step, (x, y) in enumerate(loader):
         x, y = gpu_preprocess(x.to(device)), y.to(device)
         loss = F.cross_entropy(model(x), y)
-        opt.zero_grad()
+        opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()
-        losses.append(loss.item())
-        if step % 100 == 0:
-            print(f"  step {step:4d}  loss {np.mean(losses[-100:]):.3f}")
-    return losses
+        losses.append(loss.detach())
+    out = torch.stack(losses).float().cpu().tolist()   # one sync per epoch instead of per step
+    for step in range(0, len(out), 100):
+        print(f"  step {step:4d}  loss {np.mean(out[max(0, step - 99):step + 1]):.3f}")
+    return out
 
 
 def prepare_for_inference(model, device):
