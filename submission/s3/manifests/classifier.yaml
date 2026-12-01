@@ -1,0 +1,88 @@
+# Tầng classifier: ResNet-18 (model S1), fp16, gom batch động tối đa 32 ảnh / 10 ms.
+# 2 replica = 1 replica mỗi zone; mỗi replica đủ sức gánh toàn bộ peak 3000 rps khi zone kia hỏng.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: parcel-classifier
+  namespace: sorting
+  labels: {app: parcel-classifier, team: sorting}
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}   # không bao giờ tụt dưới 2 replica Ready khi rollout
+  selector:
+    matchLabels: {app: parcel-classifier}
+  template:
+    metadata:
+      labels: {app: parcel-classifier, team: sorting}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8002"
+    spec:
+      priorityClassName: sorting-online           # online cao hơn job retrain (xem kueue-quota.yaml)
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-l4
+      tolerations:
+        - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels: {app: parcel-classifier}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: server
+          image: registry.logix.example/sorting/parcel-classifier:1.4.0   # torch 2.14 + cu126, có sm_86/sm_89 cho L4
+          args: ["--model-uri=gs://logix-models/parcel-resnet18/v14/model.pt",
+                 "--precision=fp16", "--max-batch=32", "--max-queue-delay-ms=10"]
+          ports:
+            - {name: grpc, containerPort: 8001}
+            - {name: metrics, containerPort: 8002}
+          resources:
+            requests: {cpu: "3", memory: 6Gi, nvidia.com/gpu: 1}
+            limits: {cpu: "4", memory: 8Gi, nvidia.com/gpu: 1}
+          env:
+            - {name: CUDA_MODULE_LOADING, value: LAZY}
+          # Cold start đo được: 3.57 s cho process (import torch 2.53 s) + kéo weight + warm-up.
+          # startupProbe cho tối đa 60 s trước khi kubelet coi là hỏng.
+          startupProbe:
+            httpGet: {path: /v2/health/live, port: 8002}
+            periodSeconds: 2
+            failureThreshold: 30
+          # Ready CHỈ khi weight đã load vào GPU và đã chạy xong warm-up cho batch 1/8/32;
+          # trước đó server trả 503 nên Service chưa gửi request tới.
+          readinessProbe:
+            httpGet: {path: /v2/models/parcel-resnet18/ready, port: 8002}
+            periodSeconds: 2
+            timeoutSeconds: 1
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: {path: /v2/health/live, port: 8002}
+            periodSeconds: 10
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec: {command: ["sh", "-c", "sleep 5"]}   # chờ endpoint bị gỡ rồi mới dừng nhận batch
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: parcel-classifier
+  namespace: sorting
+spec:
+  selector: {app: parcel-classifier}
+  ports:
+    - {name: grpc, port: 8001, targetPort: grpc}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: parcel-classifier
+  namespace: sorting
+spec:
+  minAvailable: 1          # drain node/bảo trì không được lấy cả 2 replica cùng lúc
+  selector:
+    matchLabels: {app: parcel-classifier}

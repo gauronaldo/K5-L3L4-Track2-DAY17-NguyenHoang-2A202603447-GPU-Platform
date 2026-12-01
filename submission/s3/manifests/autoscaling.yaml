@@ -1,0 +1,54 @@
+# Scale theo hàng đợi, KHÔNG theo CPU (S2: policy CPU để p95 chờ 141 s vì worker IO-bound chỉ dùng ~15 % CPU;
+# policy hàng đợi p95 1 s). Cần KEDA trong cluster.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: parcel-classifier
+  namespace: sorting
+spec:
+  scaleTargetRef: {name: parcel-classifier}
+  minReplicaCount: 2           # 1/zone, không scale về 0: cold start pod ~20 s >> SLO 200 ms
+  maxReplicaCount: 4           # trần ngân sách = quota GPU của team sorting trong Kueue
+  pollingInterval: 5           # giống DECIDE_EVERY ở S2
+  cooldownPeriod: 300
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies: [{type: Pods, value: 2, periodSeconds: 15}]
+        scaleDown:                     # giảm chậm: mua lại một replica tốn thêm một cold start
+          stabilizationWindowSeconds: 300
+          policies: [{type: Pods, value: 1, periodSeconds: 120}]
+  triggers:
+    # Số request đang chờ trong batcher, mỗi replica nhận ~ 8000 * 0.35 rps * 0.02 s ≈ 56 request đang xử lý (Little)
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring:9090
+        query: sum(classifier_batch_queue_pending{namespace="sorting"})
+        threshold: "56"
+    # Thời gian chờ gom batch p95 > 30 ms nghĩa là đang ăn vào ngân sách SLO 200 ms
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring:9090
+        query: histogram_quantile(0.95, sum(rate(classifier_queue_wait_seconds_bucket{namespace="sorting"}[1m])) by (le))
+        threshold: "0.03"
+---
+# Tầng preprocess scale theo độ trễ của Redis stream (số ảnh chưa xử lý), cùng lý do.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: parcel-preprocess
+  namespace: sorting
+spec:
+  scaleTargetRef: {name: parcel-preprocess}
+  minReplicaCount: 2
+  maxReplicaCount: 12          # 2x peak (6) cho kịch bản tải gấp đôi
+  pollingInterval: 5
+  triggers:
+    - type: redis-streams
+      metadata:
+        address: redis.sorting:6379
+        stream: parcel-images
+        consumerGroup: preprocess
+        lagCount: "280"        # 800 rps * 0.7 * 0.5 s: một replica xả được lượng này trong nửa giây

@@ -1,0 +1,71 @@
+# Section 3 · machine-readable half of my design. Explanations and derivations: DESIGN.md.
+# Units: rps = images (requests) per second, seconds, USD.
+app:
+  name: "LogiX-VN parcel classifier at 100 hubs"
+  one_line: "Camera ở băng chuyền chụp kiện hàng; ResNet-18 (model ở S1) phân loại để cánh gạt chia kiện đúng làn, mở rộng từ 1 hub thí điểm lên 100 hub."
+load:
+  peak_rps: 3000        # 100 hub x 5 làn x 2 camera x 3 kiện/s (băng 2 m/s, kiện cách 0.67 m)
+  peak_to_avg: 3        # trung bình trong giờ vận hành ~1000 rps; ngày sale đỉnh tối dồn lại
+  slo_p95_ms: 200       # kiện đi từ camera tới cánh gạt 0.5 m ở 2 m/s = 250 ms, chừa 50 ms cho PLC
+  assumption_why: "Hub thí điểm: 5 làn, 2 camera/làn, tốc độ băng 2 m/s, khoảng cách kiện 0.67 m -> 30 ảnh/s lúc đỉnh; 100x = 3000 ảnh/s và giả định các hub cùng múi giờ nên đỉnh tối trùng nhau. Nếu sai: kịch bản x2 (6000 rps) vẫn nằm trong trần 4 GPU, xem DESIGN.md mục 1."
+tiers:
+  - name: ingest
+    kind: Deployment
+    bound: io
+    load_share: 1.0
+    per_replica_rps: 1000      # async server: S2 W3 async 7.42x với 8 request đồng thời trên 1 thread
+    target_util: 0.6
+    replicas_peak: 5           # ceil(3000 / (1000 * 0.6)) = 5
+    replicas_min: 2
+    latency_s: 0.015           # nhận JPEG ~40 KB, xác thực, đẩy vào stream
+    in_flight: 45              # 3000 * 0.015
+    cold_start_s: 5
+    scale_signal: concurrency
+    gpu: {type: none, per_replica: 0, sharing: none}
+  - name: preprocess
+    kind: Deployment
+    bound: cpu
+    load_share: 1.0
+    per_replica_rps: 800       # 4 vCPU, decode JPEG + crop 64x64 bằng thư viện C nhả GIL -> dùng threads (S2 W2 threads 6.89x)
+    target_util: 0.7
+    replicas_peak: 6           # ceil(3000 / (800 * 0.7)) = ceil(5.36) = 6
+    replicas_min: 2
+    latency_s: 0.008
+    in_flight: 24              # 3000 * 0.008
+    cold_start_s: 8
+    scale_signal: queue_depth
+    gpu: {type: none, per_replica: 0, sharing: none}
+  - name: classifier
+    kind: Deployment
+    bound: gpu
+    load_share: 1.0
+    per_replica_rps: 8000      # đo: batch 32 fp16 = 10805 img/s (p50 2.96 ms) trên RTX 4060; trừ ~25 % cho gRPC/copy
+    target_util: 0.35          # 0.7 x 1/2: mỗi zone phải gánh được toàn bộ tải khi zone kia hỏng
+    replicas_peak: 2           # ceil(3000 / (8000 * 0.35)) = ceil(1.07) = 2
+    replicas_min: 2            # 1 replica / zone
+    latency_s: 0.02            # chờ gom batch tối đa 10 ms + ~4 ms tính + copy/gRPC
+    in_flight: 60              # 3000 * 0.02
+    cold_start_s: 20           # 3.57 s process (đo) + kéo weight + warm-up + readiness, image đã pre-pull
+    scale_signal: queue_depth
+    gpu: {type: nvidia-l4, per_replica: 1, sharing: time-slicing}
+evidence:
+  from_s1: {X_gpu_img_s: 37728.37456744488, T_cold_s: 0.24323130000266246}
+  from_s2: {queue_policy_p95_wait_s: 1, cpu_policy_p95_wait_s: 141}
+cost:
+  gpu_hour_usd: 0.85                 # giả định: 1 x L4 + 4 vCPU on-demand ở region Singapore
+  gpu_hours_per_day_min: 48          # 2 replica x 24 h
+  gpu_hours_per_day_peak: 80         # ngày sale: 4 replica x 16 h vận hành + 2 x 8 h
+  usd_per_1k_requests: 0.001         # ~57 USD/ngày / 57.6 triệu ảnh/ngày (DESIGN.md mục 8)
+failure_modes:
+  - what: "Camera bẩn/lóa hoặc đổi góc sau bảo trì: model vẫn trả lời nhưng sai, cánh gạt chia nhầm làn hàng loạt"
+    detect: "Phân bố độ tự tin top-1 theo từng camera_id (tỷ lệ < 0.6 tăng > 3x so với 7 ngày trước) và tỷ lệ kiện bị trả về làn lỗi ở cuối băng"
+    respond: "Tự động chuyển camera đó sang chế độ 'làn thủ công' (kiện đi làn kiểm tra), báo kỹ thuật hub; không rollback model vì lỗi ở đầu vào"
+  - what: "Mùa sale: đỉnh tối vượt 3000 rps trong khi node GPU mới cần 3-5 phút để cloud cấp"
+    detect: "Thời gian chờ trong batch queue p95 > 30 ms và độ dài Redis stream tăng liên tục 3 lần lấy mẫu"
+    respond: "KEDA tăng classifier lên tối đa 4 replica trên node dự phòng đã bật sẵn; preprocess scale theo stream lag; nếu vẫn quá tải thì tăng max batch 32 -> 128 (đo: 3.47 ms, 36939 img/s) chấp nhận latency cao hơn"
+  - what: "Triển khai model mới đổi thứ tự lớp hoặc tiền xử lý lệch so với lúc train (như lệch PIL vs GPU resize ở S1)"
+    detect: "Shadow traffic 1 %: agreement giữa model mới và model cũ < 98 % (cùng ngưỡng bench S1), hoặc tỷ lệ một lớp thay đổi > 20 %"
+    respond: "Chặn rollout (canary dừng ở 0 %), giữ model cũ; kiểm lại pipeline tiền xử lý bằng bộ ảnh tham chiếu cố định"
+  - what: "Một zone mất kết nối hoặc node GPU bị thu hồi (spot/maintenance) đúng giờ cao điểm"
+    detect: "Số pod Ready của classifier < 2, readinessProbe fail, lỗi gRPC 5xx từ preprocess > 1 %"
+    respond: "Replica còn lại gánh 3000 rps ở rho = 0.375 (đã tính N+1); PodDisruptionBudget chặn drain đồng thời; kiện quá hạn SLO đi làn thủ công thay vì dừng băng"

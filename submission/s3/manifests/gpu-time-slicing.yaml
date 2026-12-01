@@ -1,0 +1,22 @@
+# Classifier chỉ dùng ~19 % một L4 ở peak (3000 / (2 x 8000)) và ~200 MB VRAM trên 24 GB.
+# L4 không hỗ trợ MIG, nên chia sẻ bằng time-slicing của NVIDIA device plugin (GPU Operator):
+# mỗi GPU vật lý được quảng bá thành 2 "nvidia.com/gpu". Một slice cho classifier, một slice cho
+# job retrain ban đêm / model OCR nhãn của team khác. Không có cô lập bộ nhớ hay lỗi giữa các slice,
+# nên chỉ ghép các workload cùng tổ chức và giới hạn bằng quota Kueue (kueue-quota.yaml).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: time-slicing-config
+  namespace: gpu-operator
+data:
+  nvidia-l4: |-
+    version: v1
+    flags:
+      migStrategy: none
+    sharing:
+      timeSlicing:
+        renameByDefault: false
+        failRequestsGreaterThanOne: true
+        resources:
+          - name: nvidia.com/gpu
+            replicas: 2

@@ -1,0 +1,73 @@
+# Hai team dùng chung pool L4: sorting (online, ưu tiên cao) và vision-research (retrain, batch).
+# Ban đêm tải chỉ ~1/3 peak nên slice GPU rảnh được mượn cho retrain; sáng ra bị thu hồi (preemption).
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ResourceFlavor
+metadata:
+  name: l4-slice
+spec:
+  nodeLabels:
+    cloud.google.com/gke-accelerator: nvidia-l4
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ClusterQueue
+metadata:
+  name: sorting-online
+spec:
+  cohort: vision-gpus
+  namespaceSelector: {}
+  preemption:
+    reclaimWithinCohort: Any          # lấy lại slice đã cho mượn khi tải online tăng
+    withinClusterQueue: LowerPriority
+  resourceGroups:
+    - coveredResources: ["nvidia.com/gpu"]
+      flavors:
+        - name: l4-slice
+          resources:
+            - name: nvidia.com/gpu
+              nominalQuota: 4          # = maxReplicaCount của classifier
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ClusterQueue
+metadata:
+  name: vision-research
+spec:
+  cohort: vision-gpus
+  namespaceSelector: {}
+  resourceGroups:
+    - coveredResources: ["nvidia.com/gpu"]
+      flavors:
+        - name: l4-slice
+          resources:
+            - name: nvidia.com/gpu
+              nominalQuota: 2
+              borrowingLimit: 2        # mượn tối đa 2 slice của sorting khi họ không dùng
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: LocalQueue
+metadata:
+  name: retrain
+  namespace: vision-research
+spec:
+  clusterQueue: vision-research
+---
+# Retrain hằng đêm: S1 đo 3933 img/s/epoch (fp32, batch 64) trên RTX 4060 -> 1 triệu ảnh/epoch ≈ 4.2 phút.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: parcel-resnet18-retrain
+  namespace: vision-research
+  labels:
+    kueue.x-k8s.io/queue-name: retrain
+spec:
+  suspend: true                        # Kueue bỏ suspend khi có quota
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: train
+          image: registry.logix.example/vision/parcel-train:1.4.0
+          args: ["--epochs=5", "--batch=64", "--precision=fp32", "--out=gs://logix-models/parcel-resnet18/candidate/"]
+          resources:
+            requests: {cpu: "4", memory: 12Gi, nvidia.com/gpu: 1}
+            limits: {nvidia.com/gpu: 1}
