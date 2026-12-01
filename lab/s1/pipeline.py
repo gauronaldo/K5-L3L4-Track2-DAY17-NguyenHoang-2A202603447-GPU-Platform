@@ -18,6 +18,7 @@ Change log (one tag per change, see submission/s1/OPTIMISE.md):
     gpu_preproc  loaders yield raw uint8 32x32 tensors; resize 32->64 + normalize on the GPU
     nosync       keep per-step losses on the GPU, copy them once per epoch (no .item() per step)
     batch        train batch 16 -> 64, inference batch 16 -> 256 (fewer, larger kernel launches)
+    amp          fp16 autocast + GradScaler for training, fp16 weights for inference, channels_last
 """
 from __future__ import annotations
 
@@ -103,13 +104,19 @@ def infer_loader():
 
 def train_one_epoch(model, opt, loader, device) -> list[float]:
     model.train()
+    use_amp = device.type == "cuda"
+    model.to(memory_format=torch.channels_last)          # NHWC: what fp16 tensor-core convs want
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
     losses = []                       # stays on the GPU: no host sync inside the loop
     for step, (x, y) in enumerate(loader):
-        x, y = gpu_preprocess(x.to(device)), y.to(device)
-        loss = F.cross_entropy(model(x), y)
+        x = gpu_preprocess(x.to(device, non_blocking=True)).contiguous(memory_format=torch.channels_last)
+        y = y.to(device, non_blocking=True)
+        with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
+            loss = F.cross_entropy(model(x), y)
         opt.zero_grad(set_to_none=True)
-        loss.backward()
-        opt.step()
+        scaler.scale(loss).backward()
+        scaler.step(opt)
+        scaler.update()
         losses.append(loss.detach())
     out = torch.stack(losses).float().cpu().tolist()   # one sync per epoch instead of per step
     for step in range(0, len(out), 100):
@@ -118,9 +125,11 @@ def train_one_epoch(model, opt, loader, device) -> list[float]:
 
 
 def prepare_for_inference(model, device):
-    return model.to(device).eval()
+    model = model.to(device).eval().to(memory_format=torch.channels_last)
+    return model.half() if device.type == "cuda" else model
 
 
 @torch.no_grad()
 def infer_step(model, x):
-    return model(gpu_preprocess(x))
+    dtype = next(model.parameters()).dtype
+    return model(gpu_preprocess(x).to(dtype).contiguous(memory_format=torch.channels_last))
