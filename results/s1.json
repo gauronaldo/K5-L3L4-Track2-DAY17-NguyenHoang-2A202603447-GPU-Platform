@@ -1,0 +1,11 @@
+{
+  "source": "bench_train_fp32.json",
+  "gpu": "NVIDIA GeForce RTX 4060",
+  "valid": true,
+  "X_gpu_img_s": 37728.37456744488,
+  "batch": 256,
+  "p50_ms": 5.850199999258621,
+  "p95_ms": 6.9561999989673495,
+  "T_cold_s": 0.24323130000266246,
+  "time": 1796134545.1118956
+}
