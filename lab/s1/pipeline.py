@@ -19,6 +19,7 @@ Change log (one tag per change, see submission/s1/OPTIMISE.md):
     nosync       keep per-step losses on the GPU, copy them once per epoch (no .item() per step)
     batch        train batch 16 -> 64, inference batch 16 -> 256 (fewer, larger kernel launches)
     amp          fp16 autocast + GradScaler for training, fp16 weights for inference, channels_last
+    b128         train batch 64 -> 128 (amortise AMP/GradScaler launch overhead over more images)
 """
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ import torchvision
 from lab.common import DATA
 
 IMAGE_SIZE = 64          # the camera crop size used at the sorting station
-BATCH_SIZE = 64
+BATCH_SIZE = 128
 INFER_BATCH = 256
 NUM_WORKERS = 0
 MEAN, STD = (0.491, 0.482, 0.447), (0.247, 0.243, 0.262)
